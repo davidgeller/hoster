@@ -193,7 +193,7 @@ button.chip .count { opacity: .7; font-weight: 400; }
 .item.drop-target { border-color: var(--accent); background: var(--accent-bg); }
 .item:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .listing.grid .item { display: flex; flex-direction: column; overflow: hidden; }
-.listing.grid .thumb { height: 120px; display: flex; align-items: center; justify-content: center; background: var(--bg-hover); font-size: 42px; overflow: hidden; }
+.listing.grid .thumb { height: 120px; display: flex; align-items: center; justify-content: center; background: var(--bg-hover); font-size: 56px; overflow: hidden; }
 .listing.grid .thumb img { width: 100%; height: 100%; object-fit: cover; }
 .listing.grid .thumb.dir { color: var(--warning); }
 .listing.grid .info { padding: 8px 10px 9px; min-width: 0; }
@@ -206,34 +206,64 @@ button.chip .count { opacity: .7; font-weight: 400; }
 .item .vbadge { position: absolute; top: 6px; right: 6px; font-size: 0.68rem; background: rgba(0,0,0,.55); color: #fff; padding: 1px 6px; border-radius: 10px; }
 
 /* --- List view --- */
-.listing.list { display: flex; flex-direction: column; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
-.listing.list .item { display: grid; grid-template-columns: 24px 26px minmax(0, 1fr) minmax(0, 180px) 90px 150px 120px 60px; align-items: center; gap: 10px; padding: 7px 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; font-size: 0.88rem; }
+.listing.list { display: flex; flex-direction: column; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); overflow-x: auto; overflow-y: hidden; }
+.listing.list .item { display: grid; grid-template-columns: 24px 26px minmax(0, 1fr) 120px minmax(0, 160px) 80px 150px 110px 50px; align-items: center; gap: 10px; padding: 7px 12px; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; font-size: 0.88rem; }
 .listing.list .item:last-child { border-bottom: 0; }
 .listing.list .item.selected { background: var(--accent-bg); box-shadow: none; }
 .listing.list .item .check { position: static; display: flex; }
-.listing.list .thumb { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-size: 18px; border-radius: 4px; overflow: hidden; background: var(--bg-hover); }
+.listing.list .thumb { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-size: 22px; border-radius: 4px; overflow: hidden; }
+.listing.list .thumb:has(img) { background: var(--bg-hover); }
 .listing.list .thumb img { width: 100%; height: 100%; object-fit: cover; }
 .listing.list .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .listing.list .sub { display: none; }
 .listing.list .col { color: var(--text-secondary); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .listing.list .item .vbadge { position: static; background: var(--bg-hover); color: var(--text-secondary); }
-.listing.list .head { display: grid; grid-template-columns: 24px 26px minmax(0, 1fr) minmax(0, 180px) 90px 150px 120px 60px; gap: 10px; padding: 6px 12px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); border-bottom: 1px solid var(--border); background: var(--bg); }
+.listing.list .head { display: grid; grid-template-columns: 24px 26px minmax(0, 1fr) 120px minmax(0, 160px) 80px 150px 110px 50px; align-items: center; gap: 10px; padding: 0 12px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); border-bottom: 1px solid var(--border); background: var(--bg); }
 /* The browser column shrinks when the preview pane is open, so the list
    layout adapts to its own width (not the viewport's). */
 .browser { container-type: inline-size; }
 @container (max-width: 720px) {
-  .listing.list .item, .listing.list .head { grid-template-columns: 24px 26px minmax(0, 1fr) 80px 56px; }
+  .listing.list .item, .listing.list .head { grid-template-columns: 24px 26px minmax(0, 1fr) 110px 80px 56px; }
   .listing.list .col-tags { display: none; }
   .listing.list .col-by, .listing.list .col-mod { display: none; }
 }
 @container (max-width: 420px) {
   .listing.list .item, .listing.list .head { grid-template-columns: 24px 26px minmax(0, 1fr) 70px; }
-  .listing.list .col-v { display: none; }
+  .listing.list .col-v, .listing.list .col-type { display: none; }
 }
 @media (max-width: 800px) {
   .listing.list .item, .listing.list .head { grid-template-columns: 24px 26px minmax(0, 1fr) 80px; }
-  .listing.list .col-by, .listing.list .col-mod, .listing.list .col-v { display: none; }
+  .listing.list .col-by, .listing.list .col-mod, .listing.list .col-v, .listing.list .col-type, .listing.list .col-tags { display: none; }
+  .listing.list .col-resize { display: none; }
 }
+/* A dragged Name width: Name is fixed, Tags soaks up any spare room, and a
+   row wider than the list scrolls sideways instead of squeezing. */
+@container (min-width: 721px) {
+  @media (min-width: 801px) {
+    .listing.list.named .item, .listing.list.named .head {
+      grid-template-columns: 24px 26px var(--name-w) 120px minmax(0, 1fr) 80px 150px 110px 50px;
+      min-width: calc(var(--name-w) + 668px);
+    }
+  }
+}
+@container (max-width: 720px) { .listing.list .col-resize { display: none; } }
+
+/* Sortable header cells */
+:where(.listing.list .head) .hcell { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 4px; padding: 7px 0; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; }
+.listing.list .head .hcell:hover { color: var(--text); }
+.listing.list .head .hcell:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 3px; }
+.listing.list .head .hcell.sorted { color: var(--text); font-weight: 600; }
+.listing.list .head .sort-arrow { font-size: 0.6rem; color: var(--accent); }
+.listing.list .head .hname { position: relative; align-self: stretch; display: flex; align-items: center; min-width: 0; }
+.listing.list .head .col-resize { position: absolute; top: 0; bottom: 0; right: -9px; width: 9px; cursor: col-resize; z-index: 1; touch-action: none; }
+.listing.list .head .col-resize::after { content: ""; position: absolute; top: 25%; bottom: 25%; left: 4px; width: 1px; background: var(--border); }
+.listing.list .head .col-resize:hover::after, body.col-resizing .listing.list .head .col-resize::after { background: var(--accent); width: 2px; left: 3px; top: 0; bottom: 0; }
+body.col-resizing, body.col-resizing * { cursor: col-resize !important; user-select: none !important; }
+.sort-dir { padding: 7px 10px; min-width: 34px; justify-content: center; }
+
+/* File-type icons */
+.ficon { width: 1em; height: 1em; display: block; flex: none; }
+.trash-row .ficon { font-size: 20px; }
 
 /* --- Preview pane --- */
 .preview { width: 380px; flex-shrink: 0; background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow: auto; display: flex; flex-direction: column; }
@@ -247,7 +277,7 @@ button.chip .count { opacity: .7; font-weight: 400; }
 .preview-body pre { width: 100%; max-height: 420px; overflow: auto; padding: 12px; font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-card); }
 .preview-body .md-preview { width: 100%; max-height: 420px; overflow: auto; padding: 14px; background: var(--bg-card); }
 .preview-body .none { padding: 30px; text-align: center; color: var(--text-muted); font-size: 0.85rem; }
-.preview-body .none .big { font-size: 48px; margin-bottom: 8px; }
+.preview-body .none .big { font-size: 56px; margin-bottom: 8px; display: flex; justify-content: center; }
 .preview-meta { padding: 12px 14px; display: grid; grid-template-columns: 90px 1fr; gap: 4px 10px; font-size: 0.8rem; border-bottom: 1px solid var(--border); }
 .preview-meta dt { color: var(--text-muted); }
 .preview-meta dd { overflow-wrap: anywhere; }

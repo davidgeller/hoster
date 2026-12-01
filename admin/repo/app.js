@@ -23,7 +23,9 @@
     stats: null,
     cwd: "",             // current folder ("" = root)
     view: localStorage.getItem("repo.view") || "grid",
-    sort: localStorage.getItem("repo.sort") || "name",
+    sort: ({ kind: "type" })[localStorage.getItem("repo.sort")] || localStorage.getItem("repo.sort") || "name",
+    sortDir: localStorage.getItem("repo.sortDir") || defaultSortDir(localStorage.getItem("repo.sort") || "name"),
+    nameWidth: Number(localStorage.getItem("repo.nameWidth")) || 0, // 0 = share the space
     search: "",
     selected: new Set(), // paths
     previewPath: null,
@@ -83,22 +85,106 @@
     linkCache.set(key, p);
     return p;
   }
-  function iconFor(file) {
-    if (file.kind === "dir") return "📁";
-    const m = file.mime || "";
-    if (m === "application/x-hoster-weblink") return "🔗";
-    if (m.startsWith("image/")) return "🖼️";
-    if (m.startsWith("video/")) return "🎬";
-    if (m.startsWith("audio/")) return "🎵";
-    if (m === "application/pdf") return "📕";
-    if (m === "text/markdown") return "📝";
-    if (m.startsWith("text/") || m === "application/json") return "📄";
-    if (/word|opendocument\.text|rtf/.test(m)) return "📘";
-    if (/sheet|excel|csv/.test(m)) return "📗";
-    if (/presentation|powerpoint/.test(m)) return "📙";
-    if (/zip|tar|gzip|7z|rar/.test(m)) return "🗜️";
-    return "📦";
+  // ---------- File types ----------
+  // One table drives both the list's Type column and the icons, so the two
+  // always agree. Matched by extension first (what people recognize), then
+  // by MIME type for files whose name doesn't say.
+  const FT = {
+    folder:  { label: "Folder", color: "#e0a100", glyph: "folder" },
+    link:    { label: "Link", color: "#2563eb", glyph: "link" },
+    html:    { label: "Web page", color: "#2563eb", glyph: "globe" },
+    pdf:     { label: "PDF", color: "#d93025", badge: "PDF" },
+    word:    { label: "Word document", color: "#2b579a", badge: "DOC" },
+    excel:   { label: "Excel workbook", color: "#1d7044", badge: "XLS" },
+    csv:     { label: "CSV", color: "#1d7044", badge: "CSV" },
+    ppt:     { label: "PowerPoint", color: "#c43e1c", badge: "PPT" },
+    keynote: { label: "Keynote", color: "#1d6fd8", badge: "KEY" },
+    pages:   { label: "Pages document", color: "#e8792b", badge: "PGS" },
+    numbers: { label: "Numbers sheet", color: "#1f9d55", badge: "NUM" },
+    odt:     { label: "OpenDocument text", color: "#2b579a", badge: "ODT" },
+    ods:     { label: "OpenDocument sheet", color: "#1d7044", badge: "ODS" },
+    odp:     { label: "OpenDocument slides", color: "#c43e1c", badge: "ODP" },
+    rtf:     { label: "Rich text", color: "#2b579a", badge: "RTF" },
+    image:   { label: "Image", color: "#0d9488", glyph: "image" },
+    video:   { label: "Video", color: "#7c3aed", glyph: "video" },
+    audio:   { label: "Audio", color: "#db2777", glyph: "audio" },
+    archive: { label: "Archive", color: "#6b7280", badge: "ZIP" },
+    markdown:{ label: "Markdown", color: "#334155", badge: "MD" },
+    json:    { label: "JSON", color: "#b45309", badge: "{ }" },
+    xml:     { label: "XML", color: "#b45309", badge: "XML" },
+    code:    { label: "Code", color: "#b45309", badge: "</>" },
+    text:    { label: "Text", color: "#64748b", glyph: "text" },
+    file:    { label: "File", color: "#64748b" },
+  };
+  const FT_EXT = {
+    pdf: "pdf", html: "html", htm: "html", doc: "word", docx: "word", dot: "word", dotx: "word",
+    xls: "excel", xlsx: "excel", xlsm: "excel", csv: "csv", tsv: "csv", ppt: "ppt", pptx: "ppt", pps: "ppt", ppsx: "ppt",
+    key: "keynote", pages: "pages", numbers: "numbers", odt: "odt", ods: "ods", odp: "odp", rtf: "rtf",
+    md: "markdown", markdown: "markdown", json: "json", xml: "xml", txt: "text", log: "text",
+    zip: "archive", gz: "archive", tgz: "archive", tar: "archive", "7z": "archive", rar: "archive", bz2: "archive",
+    js: "code", ts: "code", css: "code", py: "code", sh: "code", sql: "code", yml: "code", yaml: "code",
+    jpg: "image", jpeg: "image", png: "image", gif: "image", webp: "image", svg: "image", heic: "image", avif: "image", bmp: "image", tif: "image", tiff: "image", ico: "image",
+    mp4: "video", mov: "video", m4v: "video", webm: "video", avi: "video", mkv: "video",
+    mp3: "audio", m4a: "audio", wav: "audio", aac: "audio", ogg: "audio", flac: "audio",
+  };
+  function fileTypeKey(f) {
+    if (f.kind === "dir") return "folder";
+    const m = f.mime || "";
+    if (m === "application/x-hoster-weblink") return "link";
+    const byExt = FT_EXT[extOf(f.name || f.path || "")];
+    if (byExt) return byExt;
+    if (m === "text/html") return "html";
+    if (m === "application/pdf") return "pdf";
+    if (m.startsWith("image/")) return "image";
+    if (m.startsWith("video/")) return "video";
+    if (m.startsWith("audio/")) return "audio";
+    if (m === "text/markdown") return "markdown";
+    if (m === "application/json") return "json";
+    if (/xml/.test(m)) return "xml";
+    if (/wordprocessing|msword/.test(m)) return "word";
+    if (/spreadsheet|excel/.test(m)) return "excel";
+    if (/presentation|powerpoint/.test(m)) return "ppt";
+    if (/zip|tar|gzip|7z|rar|compressed/.test(m)) return "archive";
+    if (m.startsWith("text/")) return "text";
+    return "file";
   }
+  // "PNG image", "MP4 video" — the format matters for media; the rest read
+  // best as the app people know them by.
+  function typeLabel(f) {
+    const key = fileTypeKey(f), ext = extOf(f.name || "").toUpperCase();
+    if (["image", "video", "audio"].includes(key) && ext) return `${ext} ${FT[key].label.toLowerCase()}`;
+    if (key === "archive" && ext) return `${ext} archive`;
+    if (key === "code" && ext) return `${ext} file`;
+    if (key === "file" && ext) return `${ext} file`;
+    return FT[key].label;
+  }
+  const GLYPHS = {
+    folder: (c) => `<path d="M2.5 6.5a2 2 0 0 1 2-2h4.6l2 2.2h8.4a2 2 0 0 1 2 2v9.8a2 2 0 0 1-2 2h-15a2 2 0 0 1-2-2z" fill="${c}" stroke="${c}" stroke-width="1"/><path d="M2.5 9.5h19" stroke="#fff" stroke-opacity=".45" stroke-width="1"/>`,
+    globe: (c) => `<g fill="none" stroke="${c}" stroke-width="1.8"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5c2.6 2.6 3.9 5.8 3.9 9.5s-1.3 6.9-3.9 9.5c-2.6-2.6-3.9-5.8-3.9-9.5S9.4 5.1 12 2.5z"/></g>`,
+    link: (c) => `<g fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></g>`,
+    image: (c) => `<rect x="2.5" y="3.5" width="19" height="17" rx="2.5" fill="${c}" fill-opacity=".12" stroke="${c}" stroke-width="1.6"/><circle cx="8.5" cy="9" r="1.8" fill="${c}"/><path d="M3.5 18.5l5.5-5.5 3.5 3.5 3-3 5 5" fill="none" stroke="${c}" stroke-width="1.6" stroke-linejoin="round"/>`,
+    video: (c) => `<rect x="2.5" y="4.5" width="19" height="15" rx="2.5" fill="${c}" fill-opacity=".12" stroke="${c}" stroke-width="1.6"/><path d="M10 8.8v6.4l5.4-3.2z" fill="${c}"/>`,
+    audio: (c) => `<g fill="${c}"><path d="M9 17.5V5.2l11-2.2v12.3" fill="none" stroke="${c}" stroke-width="1.8"/><circle cx="6.5" cy="17.5" r="2.8"/><circle cx="17.5" cy="15.3" r="2.8"/></g>`,
+  };
+  const PAGE = `M6 2h8.5L20 7.5V20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z`;
+  function fileTypeSvg(key) {
+    const t = FT[key] || FT.file, c = t.color;
+    let inner;
+    if (t.glyph && GLYPHS[t.glyph]) inner = GLYPHS[t.glyph](c);
+    else {
+      inner = `<path d="${PAGE}" fill="var(--bg-card, #fff)" stroke="${c}" stroke-width="1.5"/><path d="M14.5 2v5.5H20" fill="none" stroke="${c}" stroke-width="1.5" stroke-linejoin="round"/>`;
+      if (t.badge) {
+        // The badge overhangs the page's left edge (the familiar Office/PDF
+        // look) so three letters stay legible at list-row size.
+        const w = t.badge.length > 2 ? 19 : 14, x = Math.max(0.5, 11.5 - w / 2);
+        inner += `<rect x="${x}" y="10.5" width="${w}" height="9.5" rx="1.6" fill="${c}"/><text x="${x + w / 2}" y="17.7" text-anchor="middle" font-family="-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="7.2" font-weight="800" letter-spacing="-.2" fill="#fff">${esc(t.badge)}</text>`;
+      } else if (t.glyph === "text" || key === "text") {
+        inner += `<path d="M7.5 11h9M7.5 14h9M7.5 17h6" stroke="${c}" stroke-width="1.4" stroke-linecap="round"/>`;
+      }
+    }
+    return `<svg class="ficon" viewBox="0 0 24 24" aria-hidden="true">${inner}</svg>`;
+  }
+  function iconFor(file) { return fileTypeSvg(fileTypeKey(file)); }
   function previewKind(mime) {
     if (!mime) return "none";
     if (mime === "application/x-hoster-weblink") return "link";
@@ -427,12 +513,21 @@
       list = [...state.dirs, ...state.files].filter(f => parentOf(f.path) === state.cwd);
     }
     if (filtering) list = list.filter(f => [...state.tagFilter].every(id => (f.tags || []).includes(id)));
-    const cmp = {
-      name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }),
-      modified: (a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""),
-      size: (a, b) => (b.size || 0) - (a.size || 0),
-      kind: (a, b) => (extOf(a.name) || "").localeCompare(extOf(b.name) || "") || a.name.localeCompare(b.name),
-    }[state.sort] || ((a, b) => 0);
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    const sizeOf = (f) => f.kind === "dir" ? folderStats(f.path).bytes : (f.size || 0);
+    const firstTag = (f) => (f.tags || []).map(id => tagById(id)?.name || "").filter(Boolean).sort()[0] || "";
+    const base = {
+      name: byName,
+      type: (a, b) => typeLabel(a).localeCompare(typeLabel(b)),
+      tags: (a, b) => { const x = firstTag(a), y = firstTag(b); return x === y ? 0 : !x ? 1 : !y ? -1 : x.localeCompare(y); },
+      size: (a, b) => sizeOf(a) - sizeOf(b),
+      modified: (a, b) => (a.updated_at || "").localeCompare(b.updated_at || ""),
+      by: (a, b) => (a.updated_by || "").localeCompare(b.updated_by || ""),
+      version: (a, b) => (a.version_no || 0) - (b.version_no || 0),
+    }[state.sort] || byName;
+    const dir = state.sortDir === "desc" ? -1 : 1;
+    // Ties fall back to name (always A→Z) so the order is stable and predictable.
+    const cmp = (a, b) => (base(a, b) * dir) || byName(a, b);
     list.sort((a, b) => (a.kind === b.kind ? cmp(a, b) : a.kind === "dir" ? -1 : 1));
     return list;
   }
@@ -486,6 +581,7 @@
           <div class="sub">${f.kind === "dir" ? esc(folderSummary(f.path)) : `${fmtBytes(f.size)} · ${timeAgo(f.updated_at)}`}</div>
           ${f.description ? `<div class="desc">${esc(f.description)}</div>` : ""}
           ${chips ? `<div class="tags">${chips}</div>` : ""}</div>
+          <div class="col col-type" title="${esc(f.kind === "dir" ? "Folder" : f.mime || typeLabel(f))}">${esc(typeLabel(f))}</div>
           <div class="col col-tags">${chips}</div>
           <div class="col col-size" title="${f.kind === "dir" ? esc(folderSummary(f.path)) : ""}">${f.kind === "dir" ? (() => { const st = folderStats(f.path); return st.files ? `${st.files} doc${st.files === 1 ? "" : "s"}` : "empty"; })() : fmtBytes(f.size)}</div>
           <div class="col col-mod" title="${esc(fmtDate(f.updated_at))}">${esc(fmtDate(f.updated_at))}</div>
@@ -493,10 +589,16 @@
           <div class="col col-v">${f.kind === "file" && f.version_no > 1 ? `<span class="vbadge">v${f.version_no}</span>` : ""}</div>
         </div>`;
       });
+      const hcell = (key, label, cls = "") => {
+        const on = state.sort === key;
+        const arrow = on ? `<span class="sort-arrow" aria-hidden="true">${state.sortDir === "desc" ? "▼" : "▲"}</span>` : "";
+        return `<button type="button" class="hcell${cls ? " " + cls : ""}${on ? " sorted" : ""}" data-sort="${key}" aria-sort="${on ? (state.sortDir === "desc" ? "descending" : "ascending") : "none"}" title="Sort by ${label.replace(/\.$/, "")}">${label}${arrow}</button>`;
+      };
       const head = state.view === "list"
-        ? `<div class="head"><div></div><div></div><div>Name</div><div class="col-tags">Tags</div><div>Size</div><div class="col-mod">Modified</div><div class="col-by">By</div><div class="col-v">Ver.</div></div>`
+        ? `<div class="head"><div></div><div></div><div class="hname">${hcell("name", "Name")}<span class="col-resize" data-resize title="Drag to resize · double-click to fit the longest name"></span></div>${hcell("type", "Type", "col-type")}${hcell("tags", "Tags", "col-tags")}${hcell("size", "Size", "col-size")}${hcell("modified", "Modified", "col-mod")}${hcell("by", "By", "col-by")}${hcell("version", "Ver.", "col-v")}</div>`
         : "";
       listing.innerHTML = head + rows.join("");
+      applyNameWidth();
       // Fill in link cards (image + site) once their JSON arrives.
       for (const f of entries.filter(isLink)) {
         loadLink(f).then(link => {
@@ -517,6 +619,12 @@
     renderTagbar();
     document.querySelectorAll(".seg [data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === state.view));
     $("sort").value = state.sort;
+    const dirBtn = $("sort-dir");
+    if (dirBtn) {
+      dirBtn.textContent = state.sortDir === "desc" ? "↓" : "↑";
+      dirBtn.title = state.sortDir === "desc" ? "Descending — click for ascending" : "Ascending — click for descending";
+      dirBtn.setAttribute("aria-label", dirBtn.title);
+    }
   }
 
   // ---------- Tags ----------
@@ -838,7 +946,77 @@
   window.addEventListener("popstate", () => { readUrlState(); state.selected.clear(); render(); });
 
   $("search").addEventListener("input", (e) => { state.search = e.target.value; state.selected.clear(); render(); });
-  $("sort").addEventListener("change", (e) => { state.sort = e.target.value; localStorage.setItem("repo.sort", state.sort); render(); });
+  // Text-like columns start A→Z; numbers and dates start biggest/newest first.
+  function defaultSortDir(key) { return ["size", "modified", "version"].includes(key) ? "desc" : "asc"; }
+  function setSort(key, dir) {
+    state.sort = key;
+    state.sortDir = dir || defaultSortDir(key);
+    localStorage.setItem("repo.sort", state.sort);
+    localStorage.setItem("repo.sortDir", state.sortDir);
+    render();
+  }
+  $("sort").addEventListener("change", (e) => setSort(e.target.value));
+  $("sort-dir").addEventListener("click", () => setSort(state.sort, state.sortDir === "desc" ? "asc" : "desc"));
+  // Header cells: click sorts by that column; clicking it again flips direction.
+  $("listing").addEventListener("click", (e) => {
+    const h = e.target.closest(".head [data-sort]");
+    if (!h) return;
+    const key = h.dataset.sort;
+    setSort(key, state.sort === key ? (state.sortDir === "desc" ? "asc" : "desc") : undefined);
+  });
+
+  // ---------- Resizable Name column (list view) ----------
+  // A width of 0 means "share the space" (the default). A set width is fixed
+  // in px; the row grows past the container and the list scrolls sideways.
+  function applyNameWidth() {
+    const listing = $("listing");
+    const on = state.view === "list" && state.nameWidth > 0;
+    listing.classList.toggle("named", on);
+    if (on) listing.style.setProperty("--name-w", `${state.nameWidth}px`);
+    else listing.style.removeProperty("--name-w");
+  }
+  function saveNameWidth(w) {
+    state.nameWidth = w;
+    if (w) localStorage.setItem("repo.nameWidth", String(w)); else localStorage.removeItem("repo.nameWidth");
+    applyNameWidth();
+  }
+  $("listing").addEventListener("pointerdown", (e) => {
+    const grip = e.target.closest("[data-resize]");
+    if (!grip) return;
+    e.preventDefault();
+    const cell = grip.closest(".hname");
+    const startX = e.clientX, startW = cell.getBoundingClientRect().width;
+    grip.setPointerCapture(e.pointerId);
+    document.body.classList.add("col-resizing");
+    const move = (ev) => {
+      state.nameWidth = Math.round(Math.min(1200, Math.max(120, startW + ev.clientX - startX)));
+      applyNameWidth();
+    };
+    const up = () => {
+      grip.removeEventListener("pointermove", move);
+      grip.removeEventListener("pointerup", up);
+      grip.removeEventListener("pointercancel", up);
+      document.body.classList.remove("col-resizing");
+      saveNameWidth(state.nameWidth);
+    };
+    grip.addEventListener("pointermove", move);
+    grip.addEventListener("pointerup", up);
+    grip.addEventListener("pointercancel", up);
+  });
+  // Double-click the divider: fit the longest name; again: back to shared width.
+  $("listing").addEventListener("dblclick", (e) => {
+    if (!e.target.closest("[data-resize]")) return;
+    const names = [...$("listing").querySelectorAll(".item .name")];
+    if (!names.length) return;
+    const probe = document.createElement("span");
+    probe.style.cssText = "position:absolute;visibility:hidden;white-space:nowrap";
+    names[0].appendChild(probe);
+    let widest = 0;
+    for (const n of names) { probe.textContent = n.textContent; widest = Math.max(widest, probe.getBoundingClientRect().width); }
+    probe.remove();
+    const fit = Math.round(Math.min(1200, Math.max(120, widest + 16)));
+    saveNameWidth(state.nameWidth === fit ? 0 : fit);
+  });
   document.querySelectorAll(".seg [data-view]").forEach(b => b.addEventListener("click", () => {
     state.view = b.dataset.view; localStorage.setItem("repo.view", state.view); render();
   }));
