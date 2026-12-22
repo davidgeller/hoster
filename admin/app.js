@@ -4236,13 +4236,21 @@ window.showSiteSettings = async function (slug, rootDir, spa, mcpEnabled, mcpRea
           </label>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
             <label>
-              Storage limit (MB)
-              <input type="number" id="settings-repo-quota" min="0" step="1" style="width:100%" value="${Math.round((siteRecord.repo_quota_bytes || 0) / (1024 * 1024))}">
-              <small>0 = no limit. Counts every stored version.</small>
+              Storage limit
+              ${(() => {
+                const q = siteRecord.repo_quota_bytes || 0;
+                const unit = q >= 1024 ** 4 && q % (1024 ** 4) === 0 ? "TB" : q >= 1024 ** 3 ? "GB" : "MB";
+                const val = +(q / QUOTA_UNITS[unit]).toFixed(2);
+                return `<span class="size-field">
+                  <input type="number" class="num-input" id="settings-repo-quota" min="0" step="any" value="${val}">
+                  <select id="settings-repo-quota-unit" aria-label="Storage limit unit">${Object.keys(QUOTA_UNITS).map(u => `<option ${u === unit ? "selected" : ""}>${u}</option>`).join("")}</select>
+                </span>`;
+              })()}
+              <small>0 = no limit. The total for the whole repository, counting every stored version; a single file can be up to 2 GB.</small>
             </label>
             <label>
               Versions kept per file
-              <input type="number" id="settings-repo-versions" min="0" max="1000" style="width:100%" value="${siteRecord.repo_max_versions ?? 20}">
+              <input type="number" class="num-input" id="settings-repo-versions" min="0" max="1000" value="${siteRecord.repo_max_versions ?? 20}">
               <small>0 = keep every version</small>
             </label>
           </div>
@@ -5185,7 +5193,7 @@ window.showSiteSettings = async function (slug, rootDir, spa, mcpEnabled, mcpRea
             repo: {
               description: modal.querySelector("#settings-repo-description").value,
               visibility: modal.querySelector("#settings-repo-visibility").value,
-              quota_bytes: Math.max(0, parseInt(modal.querySelector("#settings-repo-quota").value, 10) || 0) * 1024 * 1024,
+              quota_bytes: Math.round(Math.max(0, parseFloat(modal.querySelector("#settings-repo-quota").value) || 0) * QUOTA_UNITS[modal.querySelector("#settings-repo-quota-unit").value]),
               max_versions: Math.max(0, parseInt(modal.querySelector("#settings-repo-versions").value, 10) || 0),
             },
           }),
@@ -6273,6 +6281,8 @@ function fmt(n) {
   if (n == null) return "0";
   return n.toLocaleString();
 }
+
+const QUOTA_UNITS = { MB: 1024 ** 2, GB: 1024 ** 3, TB: 1024 ** 4 };
 
 function formatBytes(bytes) {
   if (!bytes) return "0 B";

@@ -143,6 +143,7 @@ label small code {
 
 input[type="text"],
 input[type="password"],
+input.num-input,
 textarea,
 select {
   display: block;
@@ -159,6 +160,11 @@ select {
 }
 
 textarea { resize: vertical; line-height: 1.45; }
+
+/* Number + unit picker side by side (e.g. storage limit in MB / GB / TB). */
+.size-field { display: flex; gap: 6px; margin-top: 6px; }
+.size-field input.num-input { flex: 1; min-width: 0; margin-top: 0; }
+.size-field select { width: auto; flex: none; margin-top: 0; }
 
 input:focus, textarea:focus, select:focus {
   outline: none;

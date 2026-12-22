@@ -31,7 +31,7 @@ import { SITES_DIR, getSite, validateSlug, invalidateSiteCache, normalizeSitePat
 import { createHash, randomBytes } from "crypto";
 import {
   existsSync, mkdirSync, rmSync, renameSync, unlinkSync, copyFileSync, linkSync, statSync,
-  readdirSync, readFileSync, writeFileSync, lstatSync, realpathSync, openSync,
+  readdirSync, readFileSync, writeFileSync, appendFileSync, lstatSync, realpathSync, openSync,
 } from "fs";
 import { join, dirname, resolve, sep, extname, basename } from "path";
 import { tmpdir } from "os";
@@ -465,6 +465,111 @@ export async function stageBlob(slug: string, body: ReadableStream<Uint8Array> |
     throw e;
   }
   return { tmpPath, sha256: hash.digest("hex"), size };
+}
+
+// --- Chunked uploads ---
+// A reverse proxy in front of Hoster may cap each request body well below the
+// per-file limit (Cloudflare's Free/Pro plans refuse anything over 100 MB with
+// a 413 before Hoster sees it). Large files therefore arrive as a sequence of
+// parts appended to one temp file, hashed as they come, then committed like
+// any other staged blob. Sessions live in memory: a restart abandons them and
+// the periodic temp sweep removes their files.
+
+export const REPO_CHUNK_MAX_BYTES = 64 * 1024 * 1024; // per part; well under proxy caps
+const CHUNK_SESSION_IDLE_MS = 60 * 60 * 1000;
+const MAX_CHUNK_SESSIONS = 50;
+
+interface ChunkSession {
+  slug: string;
+  owner: string | null;
+  tmpPath: string;
+  hash: ReturnType<typeof createHash>;
+  size: number;
+  total: number;
+  busy: boolean;
+  touched: number;
+}
+const chunkSessions = new Map<string, ChunkSession>();
+
+function sweepChunkSessions(): void {
+  const now = Date.now();
+  for (const [id, s] of chunkSessions) {
+    if (!s.busy && now - s.touched > CHUNK_SESSION_IDLE_MS) {
+      chunkSessions.delete(id);
+      try { unlinkSync(s.tmpPath); } catch (_) {}
+    }
+  }
+}
+
+function chunkSession(slug: string, id: string, owner: string | null): ChunkSession {
+  const s = chunkSessions.get(id);
+  if (!s || s.slug !== slug || s.owner !== owner) throw new Error("Upload session not found or expired");
+  return s;
+}
+
+// Start a chunked upload of `total` bytes. Size and quota are checked up front
+// (and the quota again at commit, since other uploads may land meanwhile).
+export function beginChunkedUpload(slug: string, total: number, owner: string | null): { id: string; chunk_bytes: number } {
+  requireRepoSite(slug);
+  sweepChunkSessions();
+  if (!Number.isSafeInteger(total) || total < 0) throw new Error("Invalid file size");
+  if (total > REPO_MAX_FILE_BYTES) throw new Error(`File exceeds the ${formatLimit(REPO_MAX_FILE_BYTES)} limit`);
+  if (total > repoQuotaRemaining(slug)) throw new Error("Not enough space left in this repository for that file");
+  if (chunkSessions.size >= MAX_CHUNK_SESSIONS) throw new Error("Too many uploads in progress; try again shortly");
+  ensureRepoDirs(slug);
+  const id = randomBytes(16).toString("hex");
+  const tmpPath = join(tmpDir(slug), `${Date.now()}-chunked-${id}`);
+  writeFileSync(tmpPath, new Uint8Array(0));
+  chunkSessions.set(id, { slug, owner, tmpPath, hash: createHash("sha256"), size: 0, total, busy: false, touched: Date.now() });
+  return { id, chunk_bytes: REPO_CHUNK_MAX_BYTES };
+}
+
+// Append one part. `offset` must equal the bytes received so far; on a
+// mismatch (a retried part whose response was lost, say) the error carries
+// `received` so the client can carry on from there.
+export async function appendChunk(slug: string, id: string, owner: string | null, offset: number, body: ReadableStream<Uint8Array> | null): Promise<{ received: number }> {
+  const s = chunkSession(slug, id, owner);
+  if (s.busy) throw Object.assign(new Error("A part of this upload is already being received"), { received: s.size });
+  if (offset !== s.size) throw Object.assign(new Error(`Expected offset ${s.size}`), { received: s.size });
+  s.busy = true;
+  try {
+    const parts: Uint8Array[] = [];
+    let len = 0;
+    if (body) {
+      const reader = body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        len += value.byteLength;
+        if (len > REPO_CHUNK_MAX_BYTES) { try { reader.cancel(); } catch (_) {} throw new Error(`Each part must be ${formatLimit(REPO_CHUNK_MAX_BYTES)} or smaller`); }
+        if (s.size + len > s.total) { try { reader.cancel(); } catch (_) {} throw new Error("Upload is larger than the size it declared"); }
+        parts.push(value);
+      }
+    }
+    for (const p of parts) { appendFileSync(s.tmpPath, p); s.hash.update(p); }
+    s.size += len;
+    s.touched = Date.now();
+    return { received: s.size };
+  } finally {
+    s.busy = false;
+  }
+}
+
+// Close the session and hand back the staged blob for commitRepoFile.
+export function finishChunkedUpload(slug: string, id: string, owner: string | null): StagedBlob {
+  const s = chunkSession(slug, id, owner);
+  if (s.busy) throw new Error("A part of this upload is still being received");
+  if (s.size !== s.total) throw Object.assign(new Error(`Upload incomplete: ${s.size} of ${s.total} bytes received`), { received: s.size });
+  chunkSessions.delete(id);
+  return { tmpPath: s.tmpPath, sha256: s.hash.digest("hex"), size: s.size };
+}
+
+export function abortChunkedUpload(slug: string, id: string, owner: string | null): void {
+  const s = chunkSessions.get(id);
+  if (!s || s.slug !== slug || s.owner !== owner || s.busy) return;
+  chunkSessions.delete(id);
+  try { unlinkSync(s.tmpPath); } catch (_) {}
 }
 
 function discardStaged(staged: StagedBlob): void {

@@ -1594,22 +1594,66 @@
     await loadTree();
     const info = await api("info"); state.stats = info.stats; renderStorage();
   }
+  // Proxies in front of Hoster can cap each request body (Cloudflare Free/Pro:
+  // 100 MB), so anything larger than one part goes up as a chunked upload.
+  const CHUNK_BYTES = 32 * 1024 * 1024;
   function uploadOne(job) {
+    if (job.file.size > CHUNK_BYTES) return uploadChunked(job);
+    return sendBody(`${API}upload?path=${encodeURIComponent(job.dest)}`, job.file, (loaded, total) => {
+      job.pct = Math.round((loaded / total) * 100); job.status = "uploading"; renderUploads();
+    });
+  }
+  function sendBody(url, body, onProgress, contentType = "application/octet-stream") {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("POST", `${API}upload?path=${encodeURIComponent(job.dest)}`);
+      xhr.open("POST", url);
       xhr.setRequestHeader("X-CSRF-Token", state.csrf || "");
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      xhr.upload.onprogress = (e) => { if (e.lengthComputable) { job.pct = Math.round((e.loaded / e.total) * 100); job.status = "uploading"; renderUploads(); } };
+      xhr.setRequestHeader("Content-Type", contentType);
+      if (onProgress) xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded, e.total); };
       xhr.onload = () => {
         let data = {};
         try { data = JSON.parse(xhr.responseText); } catch (_) {}
-        if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-        else { const err = new Error(data.error || `Upload failed (${xhr.status})`); err.signIn = !!data.sign_in; if (err.signIn) sessionLost(); reject(err); }
+        if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+        const msg = data.error || (xhr.status === 413 ? "Rejected as too large by the server or a proxy in front of it" : `Upload failed (${xhr.status})`);
+        const err = new Error(msg);
+        err.status = xhr.status; err.data = data; err.signIn = !!data.sign_in;
+        if (err.signIn) sessionLost();
+        reject(err);
       };
-      xhr.onerror = () => reject(new Error("Network error"));
-      xhr.send(job.file);
+      xhr.onerror = () => { const err = new Error("Network error"); err.network = true; reject(err); };
+      xhr.send(body);
     });
+  }
+  async function uploadChunked(job) {
+    const file = job.file;
+    const begin = await sendBody(`${API}upload/begin`, JSON.stringify({ size: file.size }), null, "application/json");
+    const id = begin.id;
+    const part = Math.min(CHUNK_BYTES, begin.chunk_bytes || CHUNK_BYTES);
+    let offset = 0, retries = 0;
+    try {
+      while (offset < file.size) {
+        const end = Math.min(offset + part, file.size);
+        const base = offset;
+        try {
+          const r = await sendBody(`${API}upload/part?id=${encodeURIComponent(id)}&offset=${offset}`, file.slice(offset, end), (loaded) => {
+            job.pct = Math.min(99, Math.round(((base + loaded) / file.size) * 100)); job.status = "uploading"; renderUploads();
+          });
+          offset = r.received; retries = 0;
+        } catch (e) {
+          // Out of step (a retried part landed after all): resume from what the server has.
+          if (e.status === 409 && typeof e.data?.received === "number" && retries < 5) {
+            if (e.data.received === offset) { retries++; await new Promise(r => setTimeout(r, 1000 * retries)); } // still receiving the earlier try
+            offset = e.data.received; continue;
+          }
+          if ((e.network || e.status >= 500) && retries < 3) { retries++; await new Promise(r => setTimeout(r, 1000 * retries)); continue; }
+          throw e;
+        }
+      }
+      return await sendBody(`${API}upload/finish?id=${encodeURIComponent(id)}&path=${encodeURIComponent(job.dest)}`, null, null);
+    } catch (e) {
+      sendBody(`${API}upload/abort?id=${encodeURIComponent(id)}`, null, null).catch(() => {});
+      throw e;
+    }
   }
   function renderUploads() {
     const list = $("uploads-list");

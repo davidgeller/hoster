@@ -34,7 +34,7 @@ import {
   listRepoTree, readRepoContent, stageBlob, commitRepoFile, writeRepoText, createRepoFolder, renameRepoPath,
   deleteRepoPaths, moveRepoPaths, copyRepoPaths, listRepoTrash, restoreRepoTrash, purgeRepoTrash, listRepoVersions, restoreRepoVersion, deleteRepoVersion,
   zipRepoPaths, repoStats, repoBannerPath, setRepoBanner, clearRepoBanner, previewKind, isTextMime, mimeForName,
-  REPO_MAX_FILE_BYTES, TRASH_TTL_DAYS, repoQuotaRemaining,
+  REPO_MAX_FILE_BYTES, TRASH_TTL_DAYS, repoQuotaRemaining, beginChunkedUpload, appendChunk, finishChunkedUpload, abortChunkedUpload,
   createRepoShare, listRepoShares, revokeRepoShare, resolveRepoShare, listSharedFolder, type RepoShare,
   setRepoDescription, listRepoTags, createRepoTag, updateRepoTag, deleteRepoTag, tagRepoPaths,
 } from "./repo";
@@ -454,6 +454,52 @@ export async function handleRepoSite(req: Request, site: Site, reqPath: string, 
       const result = commitRepoFile(site.slug, path, staged, { actor, replace, note: url.searchParams.get("note") });
       audit("repo_file_uploaded", `${site.slug}:${result.file.path}${result.new_version ? ` v${result.file.version_no}` : " (unchanged)"}`);
       return json({ ok: true, ...result });
+    }
+
+    // Chunked upload, for files larger than a fronting proxy will accept in
+    // one request: begin → part (repeated) → finish.
+    if (api === "upload/begin" && req.method === "POST") {
+      const body = await readJson<{ size?: unknown }>(req);
+      if (!body || typeof body.size !== "number") return json({ error: "size is required" }, 400);
+      try {
+        return json({ ok: true, ...beginChunkedUpload(site.slug, body.size, actor) });
+      } catch (e: any) {
+        const msg = e?.message || "Couldn't start the upload";
+        return json({ error: msg }, /limit|space/.test(msg) ? 413 : 400);
+      }
+    }
+    if (api === "upload/part" && req.method === "POST") {
+      const id = url.searchParams.get("id") || "";
+      const offset = Number(url.searchParams.get("offset"));
+      if (!id || !Number.isSafeInteger(offset)) return json({ error: "id and offset are required" }, 400);
+      try {
+        return json({ ok: true, ...(await appendChunk(site.slug, id, actor, offset, req.body)) });
+      } catch (e: any) {
+        if (typeof e?.received === "number") return json({ error: e.message, received: e.received }, 409);
+        const msg = e?.message || "Upload failed";
+        return json({ error: msg }, /not found/.test(msg) ? 404 : /smaller|larger/.test(msg) ? 413 : 400);
+      }
+    }
+    if (api === "upload/finish" && req.method === "POST") {
+      const path = url.searchParams.get("path") || "";
+      const id = url.searchParams.get("id") || "";
+      if (!path || !id) return json({ error: "path and id are required" }, 400);
+      let staged;
+      try {
+        staged = finishChunkedUpload(site.slug, id, actor);
+      } catch (e: any) {
+        if (typeof e?.received === "number") return json({ error: e.message, received: e.received }, 409);
+        return json({ error: e?.message || "Upload failed" }, 404);
+      }
+      const replace = url.searchParams.get("replace") !== "0";
+      const result = commitRepoFile(site.slug, path, staged, { actor, replace, note: url.searchParams.get("note") });
+      audit("repo_file_uploaded", `${site.slug}:${result.file.path}${result.new_version ? ` v${result.file.version_no}` : " (unchanged)"}`);
+      return json({ ok: true, ...result });
+    }
+    if (api === "upload/abort" && req.method === "POST") {
+      const id = url.searchParams.get("id") || "";
+      if (id) abortChunkedUpload(site.slug, id, actor);
+      return json({ ok: true });
     }
 
     // --- Web links (stored as .weblink JSON files) ---

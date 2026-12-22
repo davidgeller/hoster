@@ -503,7 +503,43 @@ describe("repository HTTP surface", () => {
       method: "POST", headers: { Cookie: adminCookie, "X-CSRF-Token": adminCsrf }, body: new Uint8Array(500),
     });
     expect(tooBig.status).toBe(413);
+    // Chunked upload: begin → parts (with an out-of-step retry) → finish.
+    const w = { Cookie: adminCookie, "X-CSRF-Token": adminCsrf };
+    const beginBig = await fetch(`${base()}/${SITE}/_repo/api/upload/begin`, {
+      method: "POST", headers: { ...w, "Content-Type": "application/json" }, body: JSON.stringify({ size: 500 }),
+    });
+    expect(beginBig.status).toBe(413); // still over the 200-byte quota
     updateRepoSettings(SITE, { quota_bytes: 0 });
+    const tooLarge = await fetch(`${base()}/${SITE}/_repo/api/upload/begin`, {
+      method: "POST", headers: { ...w, "Content-Type": "application/json" }, body: JSON.stringify({ size: 3 * 1024 ** 3 }),
+    });
+    expect(tooLarge.status).toBe(413);
+    const begin = await (await fetch(`${base()}/${SITE}/_repo/api/upload/begin`, {
+      method: "POST", headers: { ...w, "Content-Type": "application/json" }, body: JSON.stringify({ size: 11 }),
+    })).json();
+    expect(typeof begin.id).toBe("string");
+    const p1 = await fetch(`${base()}/${SITE}/_repo/api/upload/part?id=${begin.id}&offset=0`, { method: "POST", headers: w, body: "hello " });
+    expect((await p1.json()).received).toBe(6);
+    const stale = await fetch(`${base()}/${SITE}/_repo/api/upload/part?id=${begin.id}&offset=0`, { method: "POST", headers: w, body: "hello " });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).received).toBe(6);
+    const early = await fetch(`${base()}/${SITE}/_repo/api/upload/finish?id=${begin.id}&path=d/chunked.txt`, { method: "POST", headers: w });
+    expect(early.status).toBe(409);
+    const overrun = await fetch(`${base()}/${SITE}/_repo/api/upload/part?id=${begin.id}&offset=6`, { method: "POST", headers: w, body: "world!!" });
+    expect(overrun.status).toBe(413);
+    const p2 = await fetch(`${base()}/${SITE}/_repo/api/upload/part?id=${begin.id}&offset=6`, { method: "POST", headers: w, body: "world" });
+    expect((await p2.json()).received).toBe(11);
+    const fin = await fetch(`${base()}/${SITE}/_repo/api/upload/finish?id=${begin.id}&path=d/chunked.txt`, { method: "POST", headers: w });
+    expect(fin.status).toBe(200);
+    const chunkedFile = await fetch(`${base()}/${SITE}/_repo/api/file?path=d/chunked.txt`, { headers: { Cookie: adminCookie } });
+    expect(await chunkedFile.text()).toBe("hello world");
+    const reused = await fetch(`${base()}/${SITE}/_repo/api/upload/part?id=${begin.id}&offset=11`, { method: "POST", headers: w, body: "x" });
+    expect(reused.status).toBe(404);
+    // Sessions belong to the account that started them.
+    const anon = await fetch(`${base()}/${SITE}/_repo/api/upload/begin`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ size: 1 }),
+    });
+    expect(anon.status).toBeGreaterThanOrEqual(401);
     const again = await fetch(`${base()}/${SITE}/_repo/api/upload?path=d/new.txt&replace=0`, {
       method: "POST", headers: { Cookie: adminCookie, "X-CSRF-Token": adminCsrf }, body: "other",
     });
