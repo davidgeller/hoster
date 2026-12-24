@@ -3,7 +3,8 @@ import { createServer } from "./server";
 import { cleanExpiredSessions, cleanExpiredPending2fa, migrateLegacyAdmin } from "./auth";
 import { cleanExpiredChallenges } from "./webauthn";
 import { pruneExpired as pruneExpiredOauth } from "./oauth";
-import { rebuildCurrentSymlinks } from "./sites";
+import { rebuildCurrentSymlinks, UPLOAD_TMP_DIR } from "./sites";
+import { cleanTempDir } from "./chunked";
 import { purgeExpiredRepoTrash, cleanRepoTemp, purgeStaleRepoShares } from "./repo";
 
 export const VERSION = "__BUILD_VERSION__";
@@ -66,6 +67,7 @@ function runPeriodicCleanup() {
     // abandoned upload temp files.
     purgeExpiredRepoTrash();
     cleanRepoTemp();
+    cleanTempDir(UPLOAD_TMP_DIR);
     purgeStaleRepoShares();
   } catch (e: any) {
     console.error("Periodic cleanup error:", e?.message || e);

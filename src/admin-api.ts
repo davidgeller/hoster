@@ -17,7 +17,7 @@ import {
   type Principal,
 } from "./auth";
 import {
-  listSites, getSite, deploySite, createBlankSite, deleteSite, toggleSite,
+  listSites, getSite, deploySite, assertDeployable, createBlankSite, deleteSite, toggleSite,
   listVersions, switchVersion, deleteVersion, commitVersion, setVersionMeta, updateSiteSettings,
   setSitePinned, renameSite, zipCurrentVersion, changeSiteSlug,
   getAliases, addAlias, removeAlias,
@@ -27,7 +27,10 @@ import {
   checkSiteHealth, rebuildCurrentSymlinks,
   getCmsStatus, cmsInit,
   setSiteAllowedCountries, updateRepoSettings, setSiteBlockAiBots,
+  MAX_UPLOAD_SIZE, UPLOAD_TMP_DIR,
 } from "./sites";
+import { beginChunks, appendChunk, finishChunks, abortChunks } from "./chunked";
+import { mkdirSync, unlinkSync } from "fs";
 import { listGroups, createGroup, updateGroup, deleteGroup, reorderGroups, setSiteGroups, getSiteGroupIds, getSelectedGroup, setSelectedGroup, joinSelectedGroup } from "./groups";
 import {
   createRepositorySite, repoStats, exportRepoBackup, importRepoBackup, setRepoBanner, clearRepoBanner,
@@ -503,6 +506,24 @@ export async function handleAdminApi(req: Request, path: string): Promise<Respon
     return json({ sites });
   }
 
+  // Deploying creates a new site or redeploys an existing one. Site users may
+  // redeploy sites assigned to them; creating a site is a provisioning action
+  // reserved for administrators. The slug comes from the client, so the
+  // existence check is what keeps a site user from provisioning a new site by
+  // naming an unused slug.
+  const canDeploy = (slug: string) => isSuper || (!!getSite(slug) && canSite(slug));
+  const deployZip = async (slug: string, name: string, zip: ArrayBuffer, label?: string, notes?: string): Promise<Response> => {
+    const existed = !!getSite(slug);
+    try {
+      const result = await deploySite(slug, name, zip, label, notes);
+      if (!existed) joinSelectedGroup(principal.userId, slug);
+      audit(existed ? "site_updated" : "site_created", `${slug} -> ${result.version.version}${notes ? " (with notes)" : ""}`);
+      return json(result);
+    } catch (e: any) {
+      return json({ error: e.message }, 400);
+    }
+  };
+
   if (path === "/_admin/api/sites" && req.method === "POST") {
     let formData: FormData;
     try { formData = await req.formData(); }
@@ -516,22 +537,63 @@ export async function handleAdminApi(req: Request, path: string): Promise<Respon
     if (!slug) return json({ error: "Slug is required" }, 400);
     if (!file || !file.name.endsWith(".zip")) return json({ error: "ZIP file is required" }, 400);
 
-    // The same endpoint creates a new site or redeploys an existing one. Site
-    // users may redeploy sites assigned to them; creating a site is a
-    // provisioning action reserved for administrators. The slug comes from an
-    // editable form field, so the existence check is what keeps a site user
-    // from provisioning a new site by typing an unused slug.
-    const existed = !!getSite(slug);
-    if (!isSuper && (!existed || !canSite(slug))) return forbidden();
+    if (!canDeploy(slug)) return forbidden();
+    return deployZip(slug, name, await file.arrayBuffer(), label, notes);
+  }
 
-    try {
-      const result = await deploySite(slug, name, await file.arrayBuffer(), label, notes);
-      if (!existed) joinSelectedGroup(principal.userId, slug);
-      audit(existed ? "site_updated" : "site_created", `${slug} -> ${result.version.version}${notes ? " (with notes)" : ""}`);
-      return json(result);
-    } catch (e: any) {
-      return json({ error: e.message }, 400);
+  // --- Chunked ZIP deploy, for archives larger than a fronting proxy accepts
+  // in one request: begin → part (repeated) → finish. ---
+  const deployMatch = path.match(/^\/_admin\/api\/sites\/([a-z0-9-]+)\/deploy\/(begin|part|finish|abort)$/);
+  if (deployMatch && req.method === "POST") {
+    const [, slug, op] = deployMatch;
+    const url = new URL(req.url);
+    if (!canDeploy(slug)) return forbidden();
+    const scope = `deploy:${slug}`;
+    const id = url.searchParams.get("id") || "";
+    if (op !== "begin" && !id) return json({ error: "id is required" }, 400);
+
+    if (op === "begin") {
+      const body = await readJsonBody<{ size?: unknown }>(req);
+      if (!body || typeof body.size !== "number") return json({ error: "size is required" }, 400);
+      if (body.size > MAX_UPLOAD_SIZE) return json({ error: `Upload exceeds maximum size of ${MAX_UPLOAD_SIZE / (1024 * 1024)} MB` }, 413);
+      try {
+        // Refuse a bad slug or a non-web site now, not after the whole upload.
+        assertDeployable(slug);
+        mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
+        return json({ ok: true, ...beginChunks(scope, UPLOAD_TMP_DIR, body.size, actor) });
+      } catch (e: any) {
+        return json({ error: e?.message || "Couldn't start the upload" }, 400);
+      }
     }
+    if (op === "part") {
+      const offset = Number(url.searchParams.get("offset") ?? NaN);
+      if (!Number.isSafeInteger(offset)) return json({ error: "offset is required" }, 400);
+      try {
+        return json({ ok: true, ...(await appendChunk(scope, id, actor, offset, req.body)) });
+      } catch (e: any) {
+        if (typeof e?.received === "number") return json({ error: e.message, received: e.received }, 409);
+        const msg = e?.message || "Upload failed";
+        return json({ error: msg }, /not found/.test(msg) ? 404 : /smaller|larger/.test(msg) ? 413 : 400);
+      }
+    }
+    if (op === "finish") {
+      const body = await readJsonBodyOrEmpty<{ name?: string; label?: string; notes?: string }>(req);
+      let staged;
+      try {
+        staged = finishChunks(scope, id, actor);
+      } catch (e: any) {
+        if (typeof e?.received === "number") return json({ error: e.message, received: e.received }, 409);
+        return json({ error: e?.message || "Upload failed" }, 404);
+      }
+      try {
+        const zip = await Bun.file(staged.tmpPath).arrayBuffer();
+        return await deployZip(slug, body.name?.trim() || slug, zip, body.label?.trim() || undefined, body.notes || undefined);
+      } finally {
+        try { unlinkSync(staged.tmpPath); } catch (_) {}
+      }
+    }
+    abortChunks(scope, id, actor);
+    return json({ ok: true });
   }
 
   // --- Create blank site (no ZIP — AI tools populate via MCP) ---

@@ -1073,7 +1073,7 @@ Failed passkey sign-ins feed the same per-IP lockout as password logins, and bot
 
 ### Upload & Deployment
 
-- Uploaded ZIPs are size-limited (500 MB max)
+- Uploaded ZIPs are size-limited (500 MB max). The admin panel sends ZIPs over 32 MB in parts, so a proxy's per-request cap (100 MB on Cloudflare Free/Pro) doesn't block them
 - ZIP files are extracted to a **staging directory**, validated, then moved to the final location — no unvalidated content is ever served
 - All **symlinks are removed** before content is published
 - Post-extraction verification ensures no files escaped the target directory (zip slip protection)

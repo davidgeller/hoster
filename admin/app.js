@@ -168,7 +168,10 @@ async function apiForm(path, formData) {
   const headers = {};
   if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
   const res = await fetch(API + path, { method: "POST", body: formData, headers });
-  const data = await res.json();
+  // A proxy's own error page (Cloudflare's 413, say) is HTML, not JSON.
+  const data = await res.json().catch(() => ({
+    error: res.status === 413 ? "Rejected as too large by the server or a proxy in front of it" : `Upload failed (${res.status})`,
+  }));
   if (!res.ok) {
     if (handleSessionLost(res, path, data)) throw new Error("Session ended — please sign in again");
     throw new Error(data.error || "Upload failed");
@@ -176,6 +179,66 @@ async function apiForm(path, formData) {
   return data;
 }
 
+// Proxies in front of Hoster can cap each request body (Cloudflare Free/Pro:
+// 100 MB), so a ZIP larger than one part is deployed as a chunked upload.
+const CHUNK_BYTES = 32 * 1024 * 1024;
+
+function sendBody(path, body, onProgress, contentType = "application/octet-stream") {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", API + path);
+    if (csrfToken) xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+    xhr.setRequestHeader("Content-Type", contentType);
+    if (onProgress) xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded); };
+    xhr.onload = () => {
+      let data = {};
+      try { data = JSON.parse(xhr.responseText); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      const lost = handleSessionLost(xhr, path, data);
+      const err = new Error(lost ? "Session ended — please sign in again"
+        : data.error || (xhr.status === 413 ? "Rejected as too large by the server or a proxy in front of it" : `Upload failed (${xhr.status})`));
+      err.status = xhr.status; err.data = data;
+      reject(err);
+    };
+    xhr.onerror = () => { const err = new Error("Network error"); err.network = true; reject(err); };
+    xhr.send(body);
+  });
+}
+
+// `onProgress` gets 0–100 while parts upload, then null while the server
+// unpacks and publishes the ZIP.
+async function deployChunked(slug, file, fields, onProgress) {
+  const base = `/sites/${encodeURIComponent(slug)}/deploy`;
+  const pause = (n) => new Promise(r => setTimeout(r, 1000 * n));
+  const begin = await sendBody(`${base}/begin`, JSON.stringify({ size: file.size }), null, "application/json");
+  const id = encodeURIComponent(begin.id);
+  const part = Math.min(CHUNK_BYTES, begin.chunk_bytes || CHUNK_BYTES);
+  let offset = 0, retries = 0;
+  try {
+    while (offset < file.size) {
+      const start = offset;
+      try {
+        const r = await sendBody(`${base}/part?id=${id}&offset=${start}`, file.slice(start, Math.min(start + part, file.size)), (loaded) => {
+          onProgress(Math.min(100, Math.round(((start + loaded) / file.size) * 100)));
+        });
+        offset = r.received; retries = 0;
+      } catch (e) {
+        // Out of step (a retried part landed after all): resume from what the server has.
+        if (e.status === 409 && typeof e.data?.received === "number" && retries < 5) {
+          if (e.data.received === offset) await pause(++retries); // still receiving the earlier try
+          offset = e.data.received; continue;
+        }
+        if ((e.network || e.status >= 500) && retries < 3) { await pause(++retries); continue; }
+        throw e;
+      }
+    }
+    onProgress(null);
+    return await sendBody(`${base}/finish?id=${id}`, JSON.stringify(fields), null, "application/json");
+  } catch (e) {
+    sendBody(`${base}/abort?id=${id}`, null).catch(() => {});
+    throw e;
+  }
+}
 
 // --- Password reveal ---
 // Every password field gets a "Show" checkbox beneath it so you can confirm
@@ -516,23 +579,28 @@ document.addEventListener("DOMContentLoaded", async () => {
     progress.hidden = false;
     submitBtn.disabled = true;
 
-    const fd = new FormData();
-    fd.append("slug", slug);
-    fd.append("name", name);
-    fd.append("file", file);
     const label = document.getElementById("upload-label").value.trim();
     const notes = document.getElementById("upload-notes").value.trim();
-    if (label) fd.append("label", label);
-    if (notes) fd.append("notes", notes);
 
     try {
-      await apiForm("/sites", fd);
+      if (file.size > CHUNK_BYTES) {
+        await deployChunked(slug, file, { name, label, notes }, setDeployProgress);
+      } else {
+        const fd = new FormData();
+        fd.append("slug", slug);
+        fd.append("name", name);
+        fd.append("file", file);
+        if (label) fd.append("label", label);
+        if (notes) fd.append("notes", notes);
+        await apiForm("/sites", fd);
+      }
       closeUploadModal();
       navigateTo("sites");
     } catch (err) {
       errEl.textContent = err.message;
     } finally {
       progress.hidden = true;
+      setDeployProgress(null);
       submitBtn.disabled = false;
     }
   });
@@ -2861,6 +2929,15 @@ function attachFileDrop(drop, input, { ext, onChange } = {}) {
   });
   drop._resetFileDrop = () => { input.value = ""; setEmpty(); };
   return drop._resetFileDrop;
+}
+
+// Percentage while a large ZIP uploads; null = the indeterminate "Deploying..." bar.
+function setDeployProgress(pct) {
+  const progress = document.getElementById("upload-progress");
+  const fill = progress.querySelector(".progress-fill");
+  fill.style.animation = pct === null ? "" : "none";
+  fill.style.width = pct === null ? "" : `${pct}%`;
+  progress.querySelector("span").textContent = pct === null ? "Deploying..." : `Uploading ${pct}%`;
 }
 
 function closeUploadModal() {

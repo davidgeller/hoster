@@ -332,6 +332,8 @@ function updateCurrentSymlink(slug: string, version: string) {
 }
 
 export const MAX_UPLOAD_SIZE = 500 * 1024 * 1024; // 500 MB
+// Where a site ZIP is assembled while it arrives in parts (see chunked.ts).
+export const UPLOAD_TMP_DIR = join(BASE_DIR, "data", "_uploads");
 
 export function validateSlug(slug: string): void {
   if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(slug)) {
@@ -418,11 +420,15 @@ export function createBlankSite(slug: string, name: string): { site: Site; versi
   return { site: getSite(slug)!, version: getVersion(slug, version)! };
 }
 
+export function assertDeployable(slug: string): void {
+  validateSlug(slug);
+  assertWebSite(slug);
+}
+
 export async function deploySite(
   slug: string, name: string, zipBuffer: ArrayBuffer, label?: string | null, notes?: string | null
 ): Promise<{ site: Site; version: SiteVersion }> {
-  validateSlug(slug);
-  assertWebSite(slug);
+  assertDeployable(slug);
   const cleanLabel = sanitizeVersionLabel(label);
   const cleanNotes = sanitizeVersionNotes(notes);
   if (zipBuffer.byteLength > MAX_UPLOAD_SIZE) {
